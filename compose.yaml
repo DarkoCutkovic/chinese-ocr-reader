@@ -1,0 +1,56 @@
+services:
+  app:
+    build: .
+    image: panel-reader:local
+    restart: unless-stopped
+    environment:
+      READER_PASSWORD: ${READER_PASSWORD:?Set a strong READER_PASSWORD in .env}
+      READER_SECURE_COOKIE: ${READER_SECURE_COOKIE:-0}
+    volumes:
+      - reader-data:/data
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/session')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  worker:
+    image: panel-reader:local
+    restart: unless-stopped
+    command: ["python", "-m", "reader.processing"]
+    mem_limit: 2g
+    memswap_limit: 2g
+    cpus: 1.0
+    pids_limit: 128
+    deploy:
+      replicas: 1
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      READER_OCR_MEMORY_MB: "1536"
+      READER_OCR_TIMEOUT: "180"
+    volumes:
+      - reader-data:/data
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["https"]
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      READER_DOMAIN: ${READER_DOMAIN:?Set READER_DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on: [app]
+volumes:
+  reader-data:
+  caddy-data:
+  caddy-config:

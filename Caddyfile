@@ -1,0 +1,7 @@
+{$READER_DOMAIN} {
+    encode gzip zstd
+    request_body {
+        max_size 101MB
+    }
+    reverse_proxy app:8000
+}

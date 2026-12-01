@@ -1,0 +1,20 @@
+[project]
+name = "panel-chinese-reader"
+version = "0.1.0"
+description = "A private Chinese manga reader with OCR and vocabulary tools"
+requires-python = ">=3.11,<3.14"
+dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.34,<1", "python-multipart>=0.0.20", "pypdfium2>=4.30,<6", "Pillow>=11,<13", "pypinyin>=0.54,<1", "psutil>=7,<8"]
+
+[project.optional-dependencies]
+ocr = ["paddleocr>=3.3,<4", "paddlepaddle>=3.2,<4"]
+test = ["pytest>=8,<10", "httpx>=0.28,<1", "reportlab>=4,<5"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/reader"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
