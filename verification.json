@@ -1,27 +1,49 @@
 {
   "tests": {
-    "passed": 14
+    "passed": 18
   },
   "single_image_ocr": {
     "peak_rss_mb": 723.2,
     "elapsed_seconds": 79.7,
-    "includes_first_model_download": true
+    "includes_first_model_download": true,
+    "note": "Historical mobile-recognizer baseline before OCR version 2"
   },
   "single_page_pdf_full_flow": {
     "passed": true,
-    "peak_rss_mb": 706.6,
-    "elapsed_seconds": 3.7
+    "peak_rss_mb": 772.6,
+    "elapsed_seconds": 5.23,
+    "fixture": "labeled synthetic page with horizontal and vertical Chinese"
   },
   "ocr_limits": {
     "memory_watchdog_mb": 1536,
     "container_memory_mb": 2048,
-    "input_max_edge": 960,
     "recognition_batch": 1,
     "worker_count": 1,
-    "cpu_threads": 1
+    "cpu_threads": 1,
+    "detector_max_edge": 960,
+    "recognizer": "PP-OCRv5_server_rec",
+    "recognition_source": "original-resolution line crops"
   },
   "full_volume_tested": false,
   "browser_visual_qa": false,
   "docker_executed": false,
-  "publicly_deployed": false
+  "publicly_deployed": false,
+  "ocr_version": 2,
+  "uploaded_page_check": {
+    "pages": 1,
+    "peak_rss_mb": 757.1,
+    "elapsed_seconds": 10.29,
+    "model_alignment_visually_checked": true,
+    "source_image_pixels": [
+      391,
+      562
+    ],
+    "remaining_ambiguous_line": true
+  },
+  "selected_area_check": {
+    "passed": true,
+    "peak_rss_mb": 554.4,
+    "elapsed_seconds": 3.42,
+    "outside_text_preserved": true
+  }
 }

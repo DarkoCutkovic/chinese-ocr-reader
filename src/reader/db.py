@@ -28,6 +28,10 @@ def init():
           number INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
           regions TEXT NOT NULL DEFAULT '[]', method TEXT NOT NULL, warning TEXT,
           PRIMARY KEY(document_id, number));
+        CREATE TABLE IF NOT EXISTS ocr_jobs (
+          id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+          number INTEGER NOT NULL, area TEXT, status TEXT NOT NULL DEFAULT 'queued', error TEXT,
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS vocabulary (
           id INTEGER PRIMARY KEY, chinese TEXT NOT NULL, pinyin TEXT NOT NULL,
           definition TEXT NOT NULL, sentence TEXT NOT NULL DEFAULT '',
