@@ -1,8 +1,5 @@
 import io
-import os
-import tempfile
 from pathlib import Path
-os.environ['READER_DATA'] = tempfile.mkdtemp(prefix='panel-test-')
 from fastapi.testclient import TestClient
 from reportlab.pdfgen import canvas
 from reportlab.pdfbase import pdfmetrics

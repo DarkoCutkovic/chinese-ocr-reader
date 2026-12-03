@@ -4,6 +4,7 @@ import hmac
 import importlib.util
 import io
 import json
+import math
 import os
 import secrets
 import shutil
@@ -221,6 +222,9 @@ def page_data(doc_id: str, number: int):
         raise HTTPException(404, "This page has not finished processing yet.")
     result = dict(row)
     result['regions'] = json.loads(result['regions'])
+    with connect() as db:
+        pending = db.execute("SELECT id FROM ocr_jobs WHERE document_id=? AND number=? AND status IN ('queued','processing') LIMIT 1",(doc_id,number)).fetchone()
+    result['ocr_job'] = pending['id'] if pending else None
     return result
 
 
@@ -228,6 +232,38 @@ def page_data(doc_id: str, number: int):
 def page_image(doc_id: str, number: int):
     page_data(doc_id,number)
     return FileResponse(DATA / 'documents' / doc_id / f'page-{number}.jpg')
+
+
+class OCRRequest(BaseModel):
+    area: Optional[list[float]] = Field(default=None, min_length=4, max_length=4)
+
+
+@app.post('/api/documents/{doc_id}/pages/{number}/ocr', status_code=202)
+def queue_page_ocr(doc_id: str, number: int, body: OCRRequest):
+    page_data(doc_id, number)
+    if document(doc_id)['status'] in ('queued', 'processing'):
+        raise HTTPException(409, 'Wait for document processing to finish first.')
+    if body.area is not None:
+        l,t,r,b = body.area
+        if not all(math.isfinite(x) and 0 <= x <= 1 for x in body.area) or r-l < .005 or b-t < .005:
+            raise HTTPException(400, 'Select a larger area within the page.')
+    job_id = secrets.token_hex(16)
+    with connect() as db:
+        if db.execute("SELECT 1 FROM ocr_jobs WHERE document_id=? AND number=? AND status IN ('queued','processing')", (doc_id, number)).fetchone():
+            raise HTTPException(409, 'This page already has an OCR request in progress.')
+        if db.execute("SELECT COUNT(*) FROM ocr_jobs WHERE status IN ('queued','processing')").fetchone()[0] >= 5:
+            raise HTTPException(429, 'The OCR queue is full. Try again after a job finishes.')
+        db.execute('INSERT INTO ocr_jobs(id,document_id,number,area) VALUES (?,?,?,?)', (job_id,doc_id,number,json.dumps(body.area) if body.area else None))
+    return {'id': job_id, 'status': 'queued'}
+
+
+@app.get('/api/ocr-jobs/{job_id}')
+def ocr_job_status(job_id: str):
+    with connect() as db:
+        row = db.execute('SELECT id,document_id,number,status,error FROM ocr_jobs WHERE id=?', (job_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, 'OCR request not found.')
+    return dict(row)
 
 
 @app.get("/api/lookup")

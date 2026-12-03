@@ -13,6 +13,7 @@ import pypdfium2 as pdfium
 from .db import DATA, connect, init
 from .dictionary import HAN
 from .resources import exclusive_lock, run_limited
+from .alignment import aligned_characters, replace_area, map_crop
 
 log = logging.getLogger(__name__)
 def recognize(path, width, height):
@@ -29,7 +30,7 @@ def recognize(path, width, height):
         metrics = run_limited([sys.executable, '-m', 'reader.ocr_job', str(path), str(output)], env=env,
                               log_file=Path(temporary)/'ocr.log', memory_mb=memory_mb, timeout=timeout)
         raw = json.loads(output.read_text(encoding='utf-8'))
-    metrics.update(detector='PP-OCRv5_mobile_det', recognizer='PP-OCRv5_mobile_rec', max_input_edge=960, batch_size=1)
+    metrics.update(detector='PP-OCRv5_mobile_det', recognizer='PP-OCRv5_server_rec', detector_max_edge=960, recognition_source='original-resolution crops', batch_size=1)
     Path(path).with_suffix('.ocr-metrics.json').write_text(json.dumps(metrics), encoding='utf-8')
     log.info('OCR memory and timing: %s', metrics)
     regions = []
@@ -37,24 +38,9 @@ def recognize(path, width, height):
         text, points = result['text'], result['polygon']
         if not HAN.search(text):
             continue
-        xs, ys = zip(*points)
-        vertical = (max(ys)-min(ys))*height > (max(xs)-min(xs))*width*1.25
-        boxes = []
-        n = len(text)
-        for i in range(n):
-            a, b = i/n, (i+1)/n
-            p = points
-            if vertical:
-                box = [lerp(p[0],p[3],a), lerp(p[1],p[2],a), lerp(p[1],p[2],b), lerp(p[0],p[3],b)]
-            else:
-                box = [lerp(p[0],p[1],a), lerp(p[0],p[1],b), lerp(p[3],p[2],b), lerp(p[3],p[2],a)]
-            boxes.append(box)
-        regions.append(dict(text=text, boxes=boxes, polygon=points, confidence=result['confidence'], approximate=True))
+        boxes = aligned_characters(text, result.get('tokens', []), result.get('token_boxes', []))
+        regions.append(dict(text=text, boxes=boxes, polygon=points, confidence=result['confidence'], approximate=True, alignment='model', ocr_version=2))
     return regions
-
-
-def lerp(a, b, t):
-    return [a[0]+(b[0]-a[0])*t, a[1]+(b[1]-a[1])*t]
 
 
 def embedded_regions(page):
@@ -111,7 +97,7 @@ def process_document(doc_id):
                 w, h = page.get_size()
                 if not math.isfinite(w+h) or min(w,h) <= 0:
                     raise ValueError(f"Invalid dimensions on page {number}.")
-                bitmap = page.render(scale=min(2.5, 2000/max(w,h)))
+                bitmap = page.render(scale=min(4, 3200/max(w,h)))
                 try:
                     bitmap_image = bitmap.to_pil()
                     try:
@@ -167,18 +153,91 @@ def process_document(doc_id):
             shutil.rmtree(directory, ignore_errors=True)
 
 
+def process_page_job(job):
+    """Re-read one page/area from the PDF; preserve old text if recognition fails."""
+    doc_id, number = job['document_id'], job['number']
+    directory = DATA / 'documents' / doc_id
+    try:
+        with connect() as db:
+            old = db.execute('SELECT * FROM pages WHERE document_id=? AND number=?', (doc_id,number)).fetchone()
+        if not old:
+            raise ValueError('The source page no longer exists.')
+        with tempfile.TemporaryDirectory(prefix='panel-reread-') as temporary:
+            source = Path(temporary)/'source.png'
+            with pdfium.PdfDocument(directory/'original.pdf') as pdf:
+                page = pdf[number-1]
+                try:
+                    w,h = page.get_size()
+                    bitmap = page.render(scale=min(4,3200/max(w,h)))
+                    try:
+                        pil = bitmap.to_pil()
+                        try:
+                            image = pil.convert('RGB')
+                        finally:
+                            pil.close()
+                    finally:
+                        bitmap.close()
+                finally:
+                    page.close()
+            try:
+                width,height = image.size
+                area = json.loads(job['area']) if job['area'] else None
+                if area:
+                    l,t,r,b = area
+                    pixels = (max(0,int(l*width)),max(0,int(t*height)),min(width,int(r*width+.999)),min(height,int(b*height+.999)))
+                    # Map using the actual rounded crop, not the requested float rectangle.
+                    area = [pixels[0]/width,pixels[1]/height,pixels[2]/width,pixels[3]/height]
+                    with image.crop(pixels) as crop:
+                        crop.save(source)
+                    input_w,input_h = pixels[2]-pixels[0],pixels[3]-pixels[1]
+                else:
+                    image.save(source)
+                    input_w,input_h = width,height
+                # Stage artwork separately; it is published only on successful OCR.
+                if not area:
+                    image.save(Path(temporary)/'page.jpg',quality=92)
+            finally:
+                image.close()
+                del image
+                gc.collect()
+            regions = recognize(source,input_w,input_h)
+            if not regions:
+                raise ValueError('No Chinese text was found. Previous text was kept. Try a tighter selection.')
+            regions = replace_area(json.loads(old['regions']),map_crop(regions,area),area) if area else regions
+            metrics = json.loads(source.with_suffix('.ocr-metrics.json').read_text())
+            (directory/f'page-{number}.ocr-metrics.json').write_text(json.dumps(metrics))
+            with connect() as db:
+                if not db.execute('SELECT 1 FROM ocr_jobs WHERE id=?', (job['id'],)).fetchone():
+                    return
+                if not area:
+                    os.replace(Path(temporary)/'page.jpg',directory/f'page-{number}.jpg')
+                db.execute("UPDATE pages SET regions=?, method='ocr', warning=NULL, width=?,height=? WHERE document_id=? AND number=?", (json.dumps(regions,ensure_ascii=False),old['width'] if area else width,old['height'] if area else height,doc_id,number))
+                db.execute("UPDATE ocr_jobs SET status='done' WHERE id=?", (job['id'],))
+                db.execute("UPDATE documents SET status=CASE WHEN EXISTS (SELECT 1 FROM pages WHERE document_id=? AND warning IS NOT NULL) THEN 'warning' ELSE 'ready' END, error=NULL WHERE id=?", (doc_id,doc_id))
+    except Exception as exc:
+        log.exception('Page re-read failed')
+        with connect() as db:
+            db.execute("UPDATE ocr_jobs SET status='error', error=? WHERE id=?", (str(exc)[:700],job['id']))
+
+
 def worker_loop():
     logging.basicConfig(level=logging.INFO)
     init()
     # Exactly one worker process. Resume interrupted jobs after a restart.
     with connect() as db:
         db.execute("UPDATE documents SET status='queued' WHERE status='processing'")
+        db.execute("UPDATE ocr_jobs SET status='queued' WHERE status='processing'")
     while True:
         with connect() as db:
-            row = db.execute("SELECT id FROM documents WHERE status='queued' ORDER BY created_at LIMIT 1").fetchone()
+            job = db.execute("SELECT * FROM ocr_jobs WHERE status='queued' ORDER BY created_at LIMIT 1").fetchone()
+            if job:
+                db.execute("UPDATE ocr_jobs SET status='processing' WHERE id=?",(job['id'],))
+            row = None if job else db.execute("SELECT id FROM documents WHERE status='queued' ORDER BY created_at LIMIT 1").fetchone()
             if row:
                 db.execute("UPDATE documents SET status='processing' WHERE id=?", (row['id'],))
-        if row:
+        if job:
+            process_page_job(dict(job))
+        elif row:
             process_document(row['id'])
         else:
             time.sleep(1)

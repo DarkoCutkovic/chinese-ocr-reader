@@ -12,6 +12,9 @@ def tone_marks(value):
 def lookup(term):
     with connect() as db:
         rows = db.execute("SELECT * FROM dictionary WHERE simplified=? LIMIT 30", (term,)).fetchall()
+    # CC-CEDICT convention capitalizes proper-name readings. Common readings
+    # come first, but surname/name entries remain available.
+    rows = sorted(rows, key=lambda r: (r['pinyin'][:1].isupper() or r['definition'].lower().startswith(('surname ', 'variant of ')),))
     return [dict(chinese=r["simplified"], pinyin=tone_marks(r["pinyin"]), definition=r["definition"]) for r in rows]
 
 
